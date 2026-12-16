@@ -3,6 +3,8 @@ import { useLocation } from 'react-router-dom';
 import { FiBook, FiPlus, FiSearch, FiEdit, FiEye, FiRefreshCw, FiX } from 'react-icons/fi';
 import { useDebounce } from '../hooks/useDebounce';
 import BooksCard from '../components/books/BooksCard';
+import StockUpdateModal from '../components/modals/StockUpdateModal';
+import StockIndicator from '../components/ui/StockIndicator';
 import BookInformation from '../components/modals/BookInformation';
 import Pagination from '../components/ui/Pagination';
 import { useProductsInformation } from '../store/useProductsInformation';
@@ -10,6 +12,8 @@ import { getProductDetail } from '../api/products';
 import { ROUTES } from '../utils/routes';
 import { showSuccess, showError } from '../utils/notifications';
 import placeholderImage from '../assets/images/placeholder.jpg';
+
+const money = (n) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(n) || 0);
 
 const Libros = () => {
   const location = useLocation();
@@ -21,6 +25,7 @@ const Libros = () => {
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [modalMode, setModalMode] = useState('view');
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [stockBook, setStockBook] = useState(null);
 
   // Store de productos
   const {
@@ -255,6 +260,12 @@ const Libros = () => {
                       Autores
                     </th>
                     <th className="px-6 py-3 text-left text-xs font-cabin-medium text-gray-500 uppercase tracking-wider">
+                      Venta por separado
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-cabin-medium text-gray-500 uppercase tracking-wider">
+                      Stock
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-cabin-medium text-gray-500 uppercase tracking-wider">
                       Acciones
                     </th>
                   </tr>
@@ -283,6 +294,32 @@ const Libros = () => {
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-700">
                         {product.author_list?.map((author) => author.author_name).join(', ') || 'Sin autor'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm">
+                        {Number(product.status) === 1 && Number(product.price_offer) > 0 ? (
+                          <>
+                            <div className="text-gray-900">{money(product.price_offer)}</div>
+                            {Number(product.price_offer) < Number(product.price) && (
+                              <div className="text-xs text-red-600">
+                                -{Math.round((1 - product.price_offer / product.price) * 100)}% descuento
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-xs text-gray-500">Solo en combos</span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <button
+                          onClick={() => setStockBook(product)}
+                          className="w-full text-left hover:bg-blue-50 rounded-lg p-2 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50"
+                          title={`Actualizar stock de "${product.product_name}" (actual: ${product.stock || 0})`}
+                        >
+                          <div className="text-sm font-cabin-semibold text-gray-900">{product.stock || 0} unidades</div>
+                          <div className="text-xs text-gray-500">
+                            <StockIndicator stock={product.stock || 0} showLabel={true} size="sm" />
+                          </div>
+                        </button>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
                         <div className="flex items-center space-x-2">
@@ -324,6 +361,17 @@ const Libros = () => {
         )}
       </div>
 
+      {/* Modal para actualizar el stock del libro */}
+      {stockBook && (
+        <StockUpdateModal
+          product={stockBook}
+          isOpen={!!stockBook}
+          onClose={() => setStockBook(null)}
+          onStockUpdated={() => { setStockBook(null); refreshProducts(debouncedSearchTerm); }}
+          currentStock={stockBook.stock || 0}
+        />
+      )}
+
       {/* Modal de información del libro */}
       {showCreateModal && (
       <BookInformation 
@@ -332,6 +380,7 @@ const Libros = () => {
           onClose={handleCloseModal}
           mode={modalMode}
           onSave={handleSaveProduct}
+          onStockUpdated={() => refreshProducts(debouncedSearchTerm)}
           isLoadingDetail={isLoadingDetail}
         />
       )}

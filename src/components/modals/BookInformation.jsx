@@ -20,7 +20,11 @@ import { useAuthors, useCategories, useTopics } from "../../hooks/useCatalogs";
 import { convertImageToWebpGetUrl, updateProduct, addProduct } from "../../api/products";
 import { showSuccess, showError } from "../../utils/notifications";
 import AuthorInformation from "./AuthorInformation";
+import StockUpdateModal from "./StockUpdateModal";
 import { addAuthor } from "../../api/authors";
+
+const money = (n) =>
+  new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(Number(n) || 0);
 
 const BookInformation = ({
   book,
@@ -29,6 +33,7 @@ const BookInformation = ({
   mode = "view",
   onSave,
   isLoadingDetail = false,
+  onStockUpdated,
 }) => {
   const [editData, setEditData] = useState({});
   const [isEditMode, setIsEditMode] = useState(false);
@@ -43,6 +48,10 @@ const BookInformation = ({
     additional: [null, null, null]
   });
   const [isSaving, setIsSaving] = useState(false);
+  const [showStockModal, setShowStockModal] = useState(false);
+  // Stock mostrado: arranca con el del libro y se actualiza al cambiarlo desde el modal de stock
+  const [liveStock, setLiveStock] = useState(null);
+  const displayedStock = liveStock !== null ? liveStock : Number(book?.stock) || 0;
 
   // Obtener datos del catálogo
   const { authors, isLoading: authorsLoading, error: authorsError, isInitialized: authorsInitialized, refreshAuthors } = useAuthors();
@@ -93,8 +102,9 @@ const BookInformation = ({
           product_name: "",
           product_description: "",
           product_type: "Fisico",
-          price: 0,
-          price_offer: 0,
+          sell_separately: false,
+          price: "",
+          price_offer: "",
           discount: 0,
           stock: 0,
           amount_pages: 0,
@@ -115,12 +125,17 @@ const BookInformation = ({
         product_name: book?.product_name || "",
         product_description: book?.product_description || "",
         product_type: book?.product_type || "",
-        price: book?.price || 0,
-        price_offer: book?.price_offer || 0,
+        // Un libro se vende por separado si está activo y tiene precio de venta; si no, es solo de biblioteca (combos)
+        sell_separately: Number(book?.status) === 1 && Number(book?.price_offer) > 0,
+        price: Number(book?.price) > 0 ? String(Number(book.price)) : "",
+        price_offer:
+          Number(book?.price_offer) > 0 && Number(book?.price_offer) < Number(book?.price)
+            ? String(Number(book.price_offer))
+            : "",
         discount: book?.discount || 0,
         stock: book?.stock || 0,
         amount_pages: book?.amount_pages || 0,
-        status: book?.status || 1,
+        status: Number(book?.status) === 1 ? 1 : 0,
         main_image_url: book?.main_image_url || "",
         category_list: book?.category_list || [],
         topic_list: book?.topic_list || [],
@@ -135,6 +150,7 @@ const BookInformation = ({
   useEffect(() => {
     if (!isOpen) {
       setIsDataInitialized(false);
+      setLiveStock(null);
     }
   }, [isOpen]);
 
@@ -335,6 +351,22 @@ const BookInformation = ({
         return;
       }
 
+      // Venta por separado: si se activa, precio y estado son obligatorios; si no, el libro queda solo en la biblioteca
+      const sellSeparately = !!editData.sell_separately;
+      const priceNum = Number(editData.price) || 0;
+      const offerNum = Number(editData.price_offer) || 0;
+      const hasDiscount = offerNum > 0 && offerNum < priceNum;
+      if (sellSeparately) {
+        if (!(priceNum > 0)) {
+          showError('El precio debe ser mayor a 0');
+          return;
+        }
+        if (editData.price_offer !== "" && offerNum > 0 && offerNum >= priceNum) {
+          showError('El precio con descuento debe ser menor al precio');
+          return;
+        }
+      }
+
       // Subir imágenes pendientes primero
       let finalMainImageUrl = editData.main_image_url;
       let finalAdditionalImages = [...(editData.additional_images || [])];
@@ -363,13 +395,13 @@ const BookInformation = ({
         // La API exige product_type tanto al crear como al editar
         product_type: editData.product_type || "FISICO",
         product_description: editData.product_description?.trim() || "Sin descripcion",
-        // Los libros viven en la biblioteca y NO se venden por separado (solo se venden los combos):
-        // precio, stock y estado quedan fijos para que nunca aparezcan en la tienda.
-        price: 0,
-        price_offer: 0,
-        stock: 0,
+        // Si el libro NO se vende por separado, precio y estado quedan en 0 (solo se vende dentro de combos).
+        // Si se vende por separado, sin descuento el precio final es el precio (la tienda exige price_offer > 0).
+        price: sellSeparately ? priceNum : 0,
+        price_offer: sellSeparately ? (hasDiscount ? offerNum : priceNum) : 0,
+        // El stock NO se envía al editar: se cambia solo desde "Actualizar stock", así guardar un libro nunca lo pisa.
         amount_pages: parseInt(editData.amount_pages) || 0,
-        status: 0,
+        status: sellSeparately && editData.status ? 1 : 0,
         author_id_list: editData.author_list.map(author => author.author_id || author),
         category_id_list: editData.category_list.map(category => category.category_id || category),
         topic_id_list: editData.topic_list.map(topic => topic.topic_id || topic),
@@ -388,6 +420,8 @@ const BookInformation = ({
         
         // Remover product_id para creación (no debe enviarse)
         const { product_id, ...productCreateData } = productUpdateData;
+        // Al crear, la API exige stock: el libro nace sin existencias y se cargan con "Actualizar stock"
+        productCreateData.stock = 0;
         
         // Agregar product_type para creación
         productCreateData.product_type = editData.product_type || "Fisico";
@@ -507,7 +541,7 @@ const BookInformation = ({
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-2 sm:p-4">
-      <div className="bg-white rounded-lg sm:rounded-xl shadow-2xl w-full max-w-xs sm:max-w-lg md:max-w-2xl lg:max-w-4xl max-h-[90dvh] sm:max-h-[90dvh] flex flex-col">
+      <div className="bg-white rounded-lg sm:rounded-xl shadow-2xl w-full max-w-xs sm:max-w-xl md:max-w-4xl lg:max-w-6xl xl:max-w-7xl max-h-[90dvh] sm:max-h-[90dvh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-4 sm:p-6 border-b border-gray-200">
           <div className="flex items-center space-x-3 sm:space-x-4 min-w-0 flex-1">
@@ -944,7 +978,88 @@ const BookInformation = ({
                   {/* Grid de información detallada */}
                   {isEditMode ? (
                     <div className="space-y-4 text-sm">
-                      {/* Fila 1: Páginas (los libros no llevan precio, estado ni stock: solo se venden los combos) */}
+                      {/* Stock actual (solo libros ya creados): se cambia con su propio botón, no con "Guardar Cambios" */}
+                      {book?.product_id && (
+                        <div className="flex items-center justify-between gap-4 rounded-lg border border-gray-200 bg-white p-4">
+                          <div>
+                            <span className="font-cabin-medium text-gray-600 block">Stock disponible:</span>
+                            <span className="text-lg font-cabin-bold text-gray-800">{displayedStock} unidades</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowStockModal(true)}
+                            className="px-4 py-2 bg-blue-600 text-white hover:bg-blue-700 rounded-lg transition-colors font-cabin-medium text-sm flex items-center gap-2"
+                          >
+                            <FiPackage className="w-4 h-4" />
+                            Actualizar stock
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Venta por separado: por defecto el libro solo se vende dentro de combos */}
+                      <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 space-y-4">
+                        <label className="flex items-start gap-3 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={!!editData.sell_separately}
+                            onChange={(e) => handleInputChange("sell_separately", e.target.checked)}
+                            className="mt-1 h-4 w-4 accent-amber-600"
+                          />
+                          <span>
+                            <span className="font-cabin-medium text-gray-800 block">
+                              ¿Se venderá también por separado (fuera de combos)?
+                            </span>
+                            <span className="text-xs text-gray-500">
+                              Si no, el libro queda solo en la biblioteca para armar combos, sin precio ni venta individual.
+                              El stock se administra aparte con "Actualizar stock".
+                            </span>
+                          </span>
+                        </label>
+
+                        {editData.sell_separately && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div>
+                              <span className="font-cabin-medium text-gray-600 block mb-1">Precio:</span>
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={editData.price}
+                                onChange={(e) => handleInputChange("price", e.target.value)}
+                                placeholder="299"
+                                className="w-full text-sm font-cabin-medium text-gray-800 bg-white border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                            </div>
+                            <div>
+                              <span className="font-cabin-medium text-gray-600 block mb-1">
+                                Precio con descuento <span className="text-gray-400">(opcional)</span>:
+                              </span>
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={editData.price_offer}
+                                onChange={(e) => handleInputChange("price_offer", e.target.value)}
+                                placeholder="Sin descuento"
+                                className="w-full text-sm font-cabin-medium text-gray-800 bg-white border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                            </div>
+                            <div>
+                              <span className="font-cabin-medium text-gray-600 block mb-1">Estado:</span>
+                              <select
+                                value={editData.status ? 1 : 0}
+                                onChange={(e) => handleInputChange("status", Number(e.target.value))}
+                                className="w-full text-sm font-cabin-medium text-gray-800 bg-white border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                              >
+                                <option value={1}>Activo (a la venta)</option>
+                                <option value={0}>Inactivo</option>
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Fila 1: Páginas */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
                           <span className="font-cabin-medium text-gray-600 block mb-1">
@@ -1073,6 +1188,33 @@ const BookInformation = ({
                           {book.sku || "N/A"}
                         </span>
                       </div>
+                      <div>
+                        <span className="font-cabin-medium text-gray-600 block">
+                          Venta por separado:
+                        </span>
+                        <span className="font-cabin-medium">
+                          {Number(book.status) === 1 && Number(book.price_offer) > 0
+                            ? Number(book.price_offer) < Number(book.price)
+                              ? `Sí, ${money(book.price_offer)} (antes ${money(book.price)})`
+                              : `Sí, ${money(book.price_offer)}`
+                            : "No, solo en combos"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-cabin-medium text-gray-600 block">
+                          Stock:
+                        </span>
+                        <span className="font-cabin-medium">
+                          {displayedStock} unidades
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowStockModal(true)}
+                          className="ml-2 text-xs text-blue-600 hover:text-blue-800 underline"
+                        >
+                          Actualizar stock
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -1114,6 +1256,21 @@ const BookInformation = ({
           )}
         </div>
       </div>
+
+      {/* Modal para actualizar el stock del libro */}
+      {showStockModal && book?.product_id && (
+        <StockUpdateModal
+          product={book}
+          isOpen={showStockModal}
+          currentStock={displayedStock}
+          onClose={() => setShowStockModal(false)}
+          onStockUpdated={(productId, newStock) => {
+            setLiveStock(newStock);
+            setShowStockModal(false);
+            if (onStockUpdated) onStockUpdated(productId, newStock);
+          }}
+        />
+      )}
 
       {/* Modal para crear nuevo autor */}
       <AuthorInformation
